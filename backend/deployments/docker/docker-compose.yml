@@ -1,0 +1,130 @@
+services:
+  # Infrastructure
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  kafka:
+    image: confluentinc/cp-kafka:7.7.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092,HOST://localhost:9092
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:29093
+      KAFKA_LISTENERS: PLAINTEXT://kafka:29092,CONTROLLER://kafka:29093,HOST://0.0.0.0:9092
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    ports:
+      - "9092:9092"
+    healthcheck:
+      test: kafka-topics --bootstrap-server kafka:29092 --list
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  # Application services
+  product-service:
+    build:
+      context: ../../
+      dockerfile: deployments/docker/Dockerfile.product-service
+    ports:
+      - "8081:8081"
+    environment:
+      PORT: "8081"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/products?sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  order-service:
+    build:
+      context: ../../
+      dockerfile: deployments/docker/Dockerfile.order-service
+    ports:
+      - "8082:8082"
+    environment:
+      PORT: "8082"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/orders?sslmode=disable
+      KAFKA_BROKERS: kafka:29092
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    restart: on-failure
+
+  notification-service:
+    build:
+      context: ../../
+      dockerfile: deployments/docker/Dockerfile.notification-service
+    environment:
+      KAFKA_BROKERS: kafka:29092
+      KAFKA_GROUP_ID: notification-service
+    depends_on:
+      kafka:
+        condition: service_healthy
+    restart: on-failure
+
+  user-service:
+    build:
+      context: ../../
+      dockerfile: deployments/docker/Dockerfile.user-service
+    ports:
+      - "8083:8083"
+    environment:
+      PORT: "8083"
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/users?sslmode=disable
+      JWT_SECRET: gocommerce-dev-secret-change-in-prod
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  api-gateway:
+    build:
+      context: ../../
+      dockerfile: deployments/docker/Dockerfile.api-gateway
+    ports:
+      - "8080:8080"
+    environment:
+      PORT: "8080"
+      PRODUCT_SERVICE_URL: http://product-service:8081
+      ORDER_SERVICE_URL: http://order-service:8082
+      USER_SERVICE_URL: http://user-service:8083
+      JWT_SECRET: gocommerce-dev-secret-change-in-prod
+    depends_on:
+      - product-service
+      - order-service
+      - user-service
+    restart: on-failure
+
+  frontend:
+    build:
+      context: ../../../frontend
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8080
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api-gateway
+    restart: on-failure
+
+volumes:
+  postgres_data:

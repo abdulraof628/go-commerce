@@ -1,0 +1,11 @@
+bin/
+coverage.out
+coverage.html
+*.exe
+*.dll
+*.so
+*.dylib
+.env
+*.env.local
+vendor/
+.DS_Store
